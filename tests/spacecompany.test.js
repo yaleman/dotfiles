@@ -436,15 +436,12 @@ test("energy reserve allowance uses cumulative discounted consumption and live s
 	state.stock.energy = 216000;
 	assert.equal(
 		state.monkey.tryBuildProducer("silicon", "scorcher").kind,
-		state.monkey.status.SUCCESS,
+		state.monkey.status.INPUTS,
 	);
 });
 
-test("safe energy deficits permit normal useful building, unsafe deficits prioritize recovery", () => {
-	for (const [stock, labExpected] of [
-		[288000, true],
-		[14399, false],
-	]) {
+test("energy deficits prioritize recovery even while stored energy leaves ample runway", () => {
+	for (const stock of [288000, 14399]) {
 		const state = harness({
 			rates: { energy: -1, wood: 10, plasma: 1 },
 			stock: { energy: stock },
@@ -454,10 +451,7 @@ test("safe energy deficits permit normal useful building, unsafe deficits priori
 			],
 		});
 		state.monkey.run();
-		assert.deepEqual(
-			state.purchases,
-			labExpected ? ["solarPanel", "lab"] : ["solarPanel"],
-		);
+		assert.deepEqual(state.purchases, ["solarPanel"]);
 	}
 });
 
@@ -2843,4 +2837,225 @@ test("Stargaze T5 labs build without T5 science research, including during power
 		assert.equal(state.technologies.unlockLabT5, undefined);
 		assert.deepEqual(state.canceled, []);
 	}
+});
+
+test("full plasma storage uses existing sustainable capacity instead of buying another bath", () => {
+	const state = meteoriteHarness(0, {
+		stock: {
+			plasma: 100000,
+			lunarite: 1000,
+			silicon: 1000,
+			uranium: 1000,
+			energy: 60350000,
+		},
+		rates: { plasma: 0, energy: 1000, hydrogen: 1000, helium: 1000 },
+		technologies: {
+			unlockEmc: purchasedTech(),
+			unlockDyson: purchasedTech(),
+			energyEfficiencyResearch: purchasedTech({ current: 50 }),
+		},
+		machines: [
+			{
+				name: "bath",
+				count: 1,
+				inputs: { energy: 15000, hydrogen: 100, helium: 100 },
+			},
+			{ name: "web", inputs: { plasma: 21 } },
+		],
+		globals: {
+			bathOutput: 140,
+			webLunariteCost: 100,
+			webSiliconCost: 100,
+			webUraniumCost: 100,
+		},
+	});
+	assert.equal(state.monkey.budget.plasma, 140);
+	state.monkey.buildMeteoriteProduction();
+	assert.deepEqual(state.purchases, ["web"]);
+	assert.equal(state.monkey.budget.plasma, 119);
+	assert.equal(state.context.bath, 1);
+});
+
+test("capped plasma capacity includes boosts, enabled machines, existing consumers and drive", () => {
+	const state = harness({
+		stock: { plasma: 100000 },
+		rates: { hydrogen: 1000, helium: 1000 },
+		technologies: { efficiencyResearch: purchasedTech({ current: 100 }) },
+		machines: [
+			{ name: "bath", count: 1, inputs: { hydrogen: 100, helium: 100 } },
+			{ name: "printer", count: 2, inputs: { plasma: 3 } },
+		],
+		globals: { bathOutput: 140, antimatterToggled: true, dmBoost: 0.1 },
+	});
+	state.context.Game.stargaze = { entries: { darkMatter: { count: 10 } } };
+	state.context.Game.interstellar.antimatter = {
+		getMachineData: () => ({ count: 1 }),
+	};
+	state.monkey.beginTick();
+	assert.equal(state.monkey.budget.plasma, 560 - 6 - 100);
+	state.context.bathToggled = false;
+	state.monkey.beginTick();
+	assert.equal(state.monkey.budget.plasma, -106);
+});
+
+test("full plasma never triggers expansion when owned supply lacks fuel or is disabled", () => {
+	const state = harness({
+		stock: { plasma: 100000, energy: 60350000 },
+		machines: [
+			{ name: "bath", count: 1, inputs: { energy: 15000, hydrogen: 100 } },
+		],
+	});
+	assert.equal(state.monkey.budget.plasma, 0);
+	state.monkey.buildPlasmaSupply("supply meteorite");
+	assert.deepEqual(state.purchases, []);
+	assert.match(state.monkey.plasmaPlan, /storage is full/);
+});
+
+test("blocked power recovery reserves construction materials from optional zero-power purchases", () => {
+	const state = harness({
+		rates: { energy: -7294, lunarite: 10 },
+		stock: { energy: 28490000, lunarite: 90 },
+		machines: [
+			{ name: "fusionReactor", costs: { lunarite: 100 } },
+			{ name: "miner", costs: { lunarite: 50 } },
+		],
+	});
+	state.context.getFusionReactor = () => {
+		if (state.stock.lunarite < 100) return;
+		state.stock.lunarite -= 100;
+		state.context.fusionReactor++;
+		state.purchases.push("fusionReactor");
+	};
+	state.context.getMiner = () => {
+		if (state.stock.lunarite < 50) return;
+		state.stock.lunarite -= 50;
+		state.context.miner++;
+		state.purchases.push("miner");
+	};
+	state.monkey.run();
+	assert.deepEqual(state.purchases, []);
+	assert.equal(state.monkey.recoverySavings.lunarite, 100);
+	assert.match(state.monkey.recoveryMessage, /Estimated ready/);
+	state.stock.lunarite = 100;
+	state.monkey.run();
+	assert.deepEqual(state.purchases, ["fusionReactor"]);
+});
+
+test("internal Dyson and Stargate EMC conversions cannot drain the configured energy reserve", () => {
+	const state = emcHarness({
+		stock: { energy: 144010 },
+		rates: { energy: -10 },
+	});
+	assert.equal(state.monkey.autoEmcEnabled, false);
+	state.monkey.convertResource("metal");
+	assert.equal(state.stock.energy, 144000);
+	assert.equal(state.stock.metal, 5);
+	assert.equal(state.context.emcAmount, "Max");
+	state.monkey.convertResource("metal");
+	assert.deepEqual(state.purchases, ["metal"]);
+});
+
+function storageHarness(resource, cost, options = {}) {
+	const storage = { [resource]: 100 };
+	const state = harness({
+		stock: { ...cost },
+		technologies: { unlockStorage: purchasedTech() },
+		globals: { storagePrice: 1 },
+		storage,
+		...options,
+	});
+	const action = `upgrade${resource[0].toUpperCase()}${resource.slice(1)}Storage`;
+	state.available.set(action, true);
+	state.context[action] = () => {
+		if (
+			!Object.entries(cost).every(
+				([input, amount]) => (state.stock[input] ?? 0) >= amount,
+			)
+		)
+			return;
+		for (const [input, amount] of Object.entries(cost))
+			state.stock[input] -= amount;
+		storage[resource] *= 2;
+		state.purchases.push(action);
+	};
+	return { ...state, storage, action };
+}
+
+test("affordable storage upgrades run during energy recovery and report actual capacity growth", () => {
+	const state = storageHarness(
+		"gem",
+		{ gem: 100, metal: 40 },
+		{ rates: { energy: -7294 } },
+	);
+	state.monkey.run();
+	assert.deepEqual(state.purchases, ["upgradeGemStorage"]);
+	assert.equal(state.storage.gem, 200);
+	assert.match(state.monkey.lastAction, /Upgraded gem storage to 200/);
+	assert.deepEqual(state.canceled, []);
+});
+
+test("storage costs match native secondary resources, exceptional multipliers and discounts", () => {
+	for (const [resource, secondary, ratio] of [
+		["metal", null, 0],
+		["oil", "metal", 0.4],
+		["gem", "metal", 0.4],
+		["wood", "metal", 0.4],
+		["charcoal", "metal", 0.4],
+		["silicon", "lunarite", 0.4],
+		["uranium", "lunarite", 0.4],
+		["lava", "lunarite", 0.4],
+		["methane", "lunarite", 0.4],
+		["titanium", "lunarite", 0.4],
+		["gold", "lunarite", 0.4],
+		["silver", "lunarite", 0.4],
+		["hydrogen", "lunarite", 0.4],
+		["helium", "lunarite", 0.4],
+		["ice", "lunarite", 0.4],
+		["lunarite", "metal", 4],
+		["meteorite", "lunarite", 4],
+	]) {
+		const cost = { [resource]: 70 };
+		if (secondary) cost[secondary] = 100 * ratio * 0.7;
+		const state = storageHarness(resource, cost, {
+			globals: { storagePrice: 0.7 },
+		});
+		assert.deepEqual({ ...state.monkey.storageUpgradeCost(resource) }, cost);
+		state.monkey.upgradeStorage();
+		assert.equal(state.storage[resource], 200);
+	}
+});
+
+test("storage upgrades honor unlocks, visible actions, live balances and failed native purchases", () => {
+	for (const blocker of [
+		"research",
+		"navigation",
+		"button",
+		"resources",
+		"failed",
+	]) {
+		const state = storageHarness("gem", { gem: 100, metal: 40 });
+		if (blocker === "research") state.technologies.unlockStorage.current = 0;
+		if (blocker === "navigation")
+			state.context.document.getElementById = () => null;
+		if (blocker === "button") state.available.set(state.action, false);
+		if (blocker === "resources") state.stock.metal = 39;
+		if (blocker === "failed") state.context[state.action] = () => {};
+		state.monkey.upgradeStorage();
+		assert.equal(state.storage.gem, 100);
+		assert.equal(state.monkey.lastAction, null);
+		assert.deepEqual(state.purchases, []);
+	}
+});
+
+test("storage spending preserves power-recovery materials but can unblock interstellar capacity", () => {
+	const state = storageHarness("metal", { metal: 100 });
+	state.monkey.recoverySavings = { metal: 1 };
+	state.monkey.upgradeStorage();
+	assert.equal(state.storage.metal, 100);
+	state.monkey.interstellarSavings = { metal: 600 };
+	state.monkey.upgradeStorage();
+	assert.equal(state.storage.metal, 100);
+	state.monkey.recoverySavings = null;
+	state.monkey.upgradeStorage();
+	assert.equal(state.storage.metal, 200);
 });

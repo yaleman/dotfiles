@@ -237,6 +237,8 @@ var automonkey = {
 				window.calculateEnergyOutput(1) - consumption,
 			);
 		}
+		this.restoreCappedPlasmaCapacity();
+		this.recoverySavings = null;
 		this.builtThisTick = new Set();
 		this.lastAction = null;
 		this.plasmaPlan = null;
@@ -245,6 +247,50 @@ var automonkey = {
 		this.explorationPlan = null;
 		this.interstellarPlan = null;
 		this.interstellarSavings = null;
+	},
+
+	restoreCappedPlasmaCapacity() {
+		if (
+			!this.maxedOut("plasma") ||
+			this.budget.plasma < 0 ||
+			window.energyLow ||
+			window.globalEnergyLock
+		)
+			return;
+		const fuel = {};
+		let output = 0;
+		const multiplier =
+			(1 + (Game.tech.getTechData("efficiencyResearch")?.current ?? 0) * 0.01) *
+			(1 +
+				(Game.stargaze?.entries.darkMatter.count ?? 0) * (window.dmBoost ?? 0));
+		for (const producer of this.producers.plasma) {
+			if (!window[`${producer}Toggled`]) continue;
+			const count = window[producer] ?? 0;
+			output += count * (window[`${producer}Output`] ?? 0) * multiplier;
+			for (const [resource, input] of Object.entries(
+				this.producerInputs(producer),
+			)) {
+				if (resource !== "energy" && input > 0)
+					fuel[resource] = (fuel[resource] ?? 0) + count * input;
+			}
+		}
+		// At full storage the game throttles plasma output to demand; it can report zero spare capacity.
+		if (
+			Object.entries(fuel).some(
+				([resource, input]) => this.budget[resource] < input,
+			)
+		)
+			return;
+		if (window.meteoriteToggled) {
+			for (const producer of this.producers.meteorite)
+				output -=
+					(window[producer] ?? 0) * (window[`${producer}PlasmaInput`] ?? 0);
+		}
+		if (window.antimatterToggled)
+			output -=
+				(Game.interstellar.antimatter?.getMachineData("drive")?.count ?? 0) *
+				100;
+		this.budget.plasma = output;
 	},
 
 	maxedOut(resource) {
@@ -292,6 +338,7 @@ var automonkey = {
 			this.buyRocket();
 			const recovering = this.recoverProduction();
 			this.exploreSolarSystem(!recovering);
+			this.upgradeStorage();
 			if (recovering) {
 				this.unlockProgressionResearch(false);
 				this.buyEarlyScience();
@@ -329,7 +376,6 @@ var automonkey = {
 				this.buildProducers("energy", false, true);
 			this.prepareStargate();
 			this.buyWonders();
-			this.upgradeStorage();
 			this.buyEarlyScience();
 			this.buyBatteries();
 			this.buildProducers("science");
@@ -431,6 +477,7 @@ var automonkey = {
 			const reserve = resource === "meteorite" && input === "plasma" ? 1 : 0;
 			if (
 				input === "energy" &&
+				this.budget.energy >= 0 &&
 				consumption > 0 &&
 				this.energySecondsAfterConsumption(consumption) >=
 					this.minimumEnergyRunway
@@ -463,8 +510,11 @@ var automonkey = {
 		const checked = this.checkProducer(resource, producer);
 		if (checked.kind !== this.status.SUCCESS) return checked;
 		if (
-			this.interstellarSavings &&
-			!this.hasResources(this.producerCost(resource, producer))
+			(this.interstellarSavings || this.recoverySavings) &&
+			!this.hasResources(
+				this.producerCost(resource, producer),
+				resource !== "energy",
+			)
 		)
 			return { kind: this.status.UNAFFORDABLE, producer };
 		try {
@@ -473,7 +523,11 @@ var automonkey = {
 				throw new Error(`Missing building count: ${producer}`);
 			window[checked.func]();
 			if (window[producer] <= before)
-				return { kind: this.status.UNAFFORDABLE, producer };
+				return {
+					kind: this.status.UNAFFORDABLE,
+					producer,
+					cost: this.producerCost(resource, producer),
+				};
 			for (const [input, consumption] of Object.entries(checked.inputs))
 				this.budget[input] -= consumption;
 			// New production is deliberately not credited until the game refreshes next tick.
@@ -590,10 +644,7 @@ var automonkey = {
 
 	recoverProduction() {
 		const deficits = Object.keys(this.budget).filter(
-			(resource) =>
-				this.budget[resource] < 0 &&
-				(resource !== "energy" ||
-					this.energySecondsAfterConsumption(0) < this.minimumEnergyRunway),
+			(resource) => this.budget[resource] < 0,
 		);
 		if (deficits.length === 0) return false;
 		this.interstellarSavings = null;
@@ -624,6 +675,25 @@ var automonkey = {
 				) {
 					this.recoveryMessage = this.lastAction;
 					return true;
+				}
+				if (
+					resource === "energy" &&
+					result.kind === this.status.UNAFFORDABLE &&
+					!this.recoverySavings
+				) {
+					const cost = result.cost ?? this.producerCost(resource, producer);
+					if (
+						Object.entries(cost).length > 0 &&
+						Object.entries(cost).every(
+							([input, amount]) =>
+								Number.isFinite(amount) &&
+								(Game.resources.getResource(input) >= amount ||
+									((Game.resources.getStorage(input) < 0 ||
+										Game.resources.getStorage(input) >= amount) &&
+										Game.resources.getProduction(input) > 0)),
+						)
+					)
+						this.recoverySavings = cost;
 				}
 				blocked.push(result);
 			}
@@ -716,6 +786,11 @@ var automonkey = {
 	},
 
 	buildPlasmaSupply(purpose) {
+		if (this.maxedOut("plasma")) {
+			this.plasmaPlan =
+				"Plasma storage is full; waiting for demand before adding plasma generators.";
+			return false;
+		}
 		const selected = this.selectPlasmaProducer();
 		if (!selected) return false;
 		if (selected.kind === this.status.UNAFFORDABLE) {
@@ -789,7 +864,10 @@ var automonkey = {
 				Number.isFinite(amount) &&
 				Game.resources.getResource(resource) >=
 					amount +
-						(useSavings ? (this.interstellarSavings?.[resource] ?? 0) : 0),
+						(useSavings
+							? (this.interstellarSavings?.[resource] ?? 0) +
+								(this.recoverySavings?.[resource] ?? 0)
+							: 0),
 		);
 	},
 
@@ -1061,6 +1139,38 @@ var automonkey = {
 		if (status) status.textContent = message;
 	},
 
+	energyConversionAmount(resource) {
+		const price = window[`${resource}EmcVal`];
+		if (!Number.isFinite(price) || price <= 0) return 0;
+		const capacity = Game.resources.getStorage(resource);
+		const current = Game.resources.getResource(resource);
+		const net = this.budget?.energy ?? Game.resources.getProduction("energy");
+		const reserve = Math.max(0, -net * this.minimumEnergyRunway);
+		const available = Math.max(
+			0,
+			Game.resources.getResource("energy") - reserve,
+		);
+		const amount = Math.floor(
+			Math.min(available / price, capacity < 0 ? Infinity : capacity - current),
+		);
+		return Number.isFinite(amount) && amount > 0 ? amount : 0;
+	},
+
+	convertSpareEnergy(resource) {
+		if (window.energyLow || window.globalEnergyLock) return;
+		const amount = this.energyConversionAmount(resource);
+		if (amount <= 0) return;
+		const previousAmount = window.emcAmount;
+		try {
+			window.emcAmount = amount;
+			convertEnergy(resource, false);
+		} finally {
+			window.emcAmount = previousAmount;
+			if (typeof window.refreshConversionDisplay === "function")
+				refreshConversionDisplay();
+		}
+	},
+
 	runAutoEmc() {
 		if (!this.autoEmcEnabled) return;
 		try {
@@ -1089,22 +1199,8 @@ var automonkey = {
 			if (!this.enabled || !this.budget) this.beginTick();
 			const current = Game.resources.getResource(resource);
 			const capacity = Game.resources.getStorage(resource);
-			const price = window[`${resource}EmcVal`];
-			const reserve = Math.max(
-				0,
-				-this.budget.energy * this.minimumEnergyRunway,
-			);
-			const available = Math.max(
-				0,
-				Game.resources.getResource("energy") - reserve,
-			);
-			const amount = Math.floor(
-				Math.min(
-					available / price,
-					capacity < 0 ? Infinity : capacity - current,
-				),
-			);
-			if (!(price > 0) || !Number.isFinite(amount) || amount <= 0) {
+			const amount = this.energyConversionAmount(resource);
+			if (amount <= 0) {
 				this.setEmcMessage(
 					capacity >= 0 && current >= capacity
 						? "Auto EMC: resource storage is full."
@@ -1112,15 +1208,7 @@ var automonkey = {
 				);
 				return;
 			}
-			const previousAmount = window.emcAmount;
-			try {
-				window.emcAmount = amount;
-				convertEnergy(resource, false);
-			} finally {
-				window.emcAmount = previousAmount;
-				if (typeof window.refreshConversionDisplay === "function")
-					refreshConversionDisplay();
-			}
+			this.convertSpareEnergy(resource);
 			const gained = Game.resources.getResource(resource) - current;
 			this.setEmcMessage(
 				gained > 0
@@ -1141,7 +1229,8 @@ var automonkey = {
 		if (resource === "meteorite") {
 			if (Game.tech.getTechData("unlockMeteorite")?.current)
 				convertPlasma(resource);
-		} else if (this.isResourceAvailable(resource)) convertEnergy(resource);
+		} else if (this.isResourceAvailable(resource))
+			this.convertSpareEnergy(resource);
 	},
 
 	exploreSolarSystem(allowFuelProduction = true) {
@@ -1461,16 +1550,73 @@ var automonkey = {
 		}
 	},
 
+	storageUpgradeCost(resource) {
+		const capacity = Game.resources.getStorage(resource);
+		const price = window.storagePrice ?? 1;
+		if (
+			!Number.isFinite(capacity) ||
+			capacity <= 0 ||
+			!Number.isFinite(price) ||
+			price < 0
+		)
+			return null;
+		const cost = { [resource]: capacity * price };
+		if (resource !== "metal") {
+			const secondary = [
+				"uranium",
+				"lava",
+				"silicon",
+				"methane",
+				"titanium",
+				"gold",
+				"silver",
+				"hydrogen",
+				"helium",
+				"ice",
+				"meteorite",
+			].includes(resource)
+				? "lunarite"
+				: "metal";
+			cost[secondary] =
+				(["lunarite", "meteorite"].includes(resource)
+					? capacity * 4
+					: capacity / 2.5) * price;
+		}
+		return cost;
+	},
+
 	upgradeStorage() {
 		if (!Game.tech.getTechData("unlockStorage")?.current) return;
 		for (const resource of Object.keys(this.producers)) {
 			if (
-				["energy", "plasma", "science"].includes(resource) ||
+				["energy", "plasma", "science", "rocketFuel"].includes(resource) ||
 				!this.isResourceAvailable(resource)
 			)
 				continue;
 			const func = `upgrade${resource[0].toUpperCase()}${resource.slice(1)}Storage`;
-			if (this.isActionAvailable(func)) window[func]();
+			if (!this.isActionAvailable(func)) continue;
+			const before = Game.resources.getStorage(resource);
+			const cost = this.storageUpgradeCost(resource);
+			if (!cost) continue;
+			if (!this.hasResources(cost)) {
+				// Capacity must grow before the reserved interstellar target can be afforded.
+				if (
+					!(this.interstellarSavings?.[resource] > before) ||
+					!Object.entries(cost).every(
+						([input, amount]) =>
+							Game.resources.getResource(input) >=
+							amount + (this.recoverySavings?.[input] ?? 0),
+					)
+				)
+					continue;
+			}
+			window[func]();
+			const after = Game.resources.getStorage(resource);
+			if (after > before)
+				this.recordResult(
+					{ kind: this.status.SUCCESS },
+					`Upgraded ${resource} storage to ${this.numberIfy(after)}`,
+				);
 		}
 	},
 
