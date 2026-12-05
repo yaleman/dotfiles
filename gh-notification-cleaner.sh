@@ -21,8 +21,8 @@ while IFS=$'\t' read -r thread_id repo pr_number title; do
       "$thread_id" "$repo" "$pr_number" "$title"
 
     # Dependabot/Renovate-ish detection
-    if ! echo "$title" | grep -Eiq \
-        '(dependabot|renovate|bump .* from .* to|update .* requirement)'; then
+    if ! grep -Eiq \
+        '(dependabot|renovate|bump .* from .* to|update .* requirement)' "$title"; then
         continue
     fi
 
