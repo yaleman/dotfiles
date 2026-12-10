@@ -618,8 +618,6 @@ cask "mp3tag"
 cask "mqtt-explorer"
 # Visualiser for neural network, deep learning, and machine learning models
 cask "netron"
-# Desktop sync client for Nextcloud software products
-cask "nextcloud"
 # Open-source software for live streaming and screen recording
 cask "obs"
 # Knowledge base that works on top of a local folder of plain text Markdown files
