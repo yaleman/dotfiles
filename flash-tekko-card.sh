@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# Flash the verified goodluckOS A23 Esisla panel 1 image to the replacement SD card.
+# Flash a verified goodluckOS A23 Esisla panel image to the replacement SD card.
 set -euo pipefail
 
 disk=${1:-disk8}
-image=${2:-"$HOME/Downloads/goodluckOS-GA36-MB-A23-Esisla-panel1-0.1.0.img"}
+panel=${2:-2}
+case "$panel" in
+    1) expected_hash=b0bbdec9e565a2755ffcb05146e631f26583ac332daf49981ef6df7de43b0362 ;;
+    2) expected_hash=2afc4103993d3267e4bb907ff19f6a5353d86fc7d85fc438b3e9fedcdc4192ef ;;
+    *) printf 'Usage: %s [diskN] [1|2] [verified image path]\n' "$0" >&2; exit 2 ;;
+esac
+image=${3:-"$HOME/Downloads/goodluckOS-GA36-MB-A23-Esisla-panel${panel}-0.1.0.img"}
 expected_size=63864569856
 expected_serial=0xd32fb9ac
 image_size=1073741824
-expected_hash=b0bbdec9e565a2755ffcb05146e631f26583ac332daf49981ef6df7de43b0362
 [[ $disk =~ ^disk[0-9]+$ ]]
 [[ -f $image && $(stat -f %z "$image") == "$image_size" ]]
 [[ $(shasum -a 256 "$image" | awk '{print $1}') == "$expected_hash" ]]
@@ -25,6 +30,7 @@ check_disk() {
 }
 check_disk
 diskutil info "/dev/$disk"
+printf 'Selected goodluckOS A23 Esisla panel %s image: %s\n' "$panel" "$image"
 # Explicitly confirm the exact replacement card, never the stock card.
 if [[ ${TEKKO_CONFIRMED_REPLACEMENT:-} != "$expected_serial" ]]; then
     read -r -p "Type $expected_serial to OVERWRITE the replacement SD card: " answer
