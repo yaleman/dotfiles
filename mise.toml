@@ -12,11 +12,11 @@ run = "rm -rf $HOME/.cache/trivy || true"
 
 [tasks.cleanup-go-cache]
 description = "Clean go cache"
-run = "go clean -modcache"
+run = "go clean -cache -modcache -testcache"
 
 [tasks.cleanup-docker]
 description = "Clean docker cache"
-run = ["cleanup-docker.sh"]
+run = ["./cleanup-docker.sh"]
 
 [tasks.cleanup-uv]
 description = "Clean uv cache"
@@ -42,7 +42,7 @@ run = [
 ]
 
 [tasks.cleanup-xcode]
-run = ["cleanup-xcode.sh"]
+run = ["./cleanup-xcode.sh"]
 
 [tasks.cleanup-venvs]
 description = "Clean venvs"
@@ -82,8 +82,20 @@ depends = [
     "cleanup-mise",
     "cleanup-poetry",
     "cleanup-xcode",
+    "cleanup-sccache",
+    "cleanup-pycache",
+    "clear-trivy-cache",
 ]
 run = ["./clean-codex"]
+
+[tasks.cleanup-sccache]
+description = "Clear regenerable compiler cache"
+run = "./cleanup-sccache.sh"
+
+[tasks."cleanup:estimate"]
+description = "Read-only per-category disk cleanup estimate; no pruning"
+run = "python3 ./cleanup_estimate.py"
+
 
 [tasks.python-ty]
 run = "uv run --all-extras ty check"

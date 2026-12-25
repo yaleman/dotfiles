@@ -2,11 +2,15 @@
 
 TARGET_PATH="${1:-$HOME/Projects}"
 
-fd '\.xcodeproj$' --no-ignore --type d --hidden "$TARGET_PATH" --exec-batch bash -c "echo 'swift cleaning {//}' && cd '{//}' && swift package clean"
+# swift package clean requires Package.swift; the presence of an Xcode
+# project alone does not establish a Swift package.
+if command -v swift >/dev/null && command -v fd >/dev/null; then
+  fd '^Package\.swift$' --no-ignore --type f "$TARGET_PATH" --exclude .build --exclude .git --exclude .venv --exclude node_modules --exec bash -c 'cd "$(dirname "$1")" && swift package clean' _ {}
+fi
 
 if [ -d "$HOME/Library/Developer/Xcode/DerivedData" ]; then
   echo "Cleaning DerivedData..."
-  rm -rf "$HOME/Library/Developer/Xcode/DerivedData/*"
+  find "$HOME/Library/Developer/Xcode/DerivedData" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 fi
 
 # TODO: clean up old versions of Device Support
