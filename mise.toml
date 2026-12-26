@@ -141,3 +141,7 @@ depends = ["shellcheck", "codespell", "python-check"]
 [tasks.keychain-secret-compile]
 run = "swiftc keychain-secret.swift"
 description = "Compile the keychain-secret.swift source file to keychain-secret"
+
+[tasks."backblaze:audit"]
+description = "Read-only deterministic Backblaze developer cache exclusion audit"
+run = "python3 ./backblaze_audit.py"

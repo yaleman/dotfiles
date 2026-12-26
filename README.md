@@ -61,3 +61,29 @@ script finishes; failed partial images are retained for inspection.
 
 The original stock-card invocation remains available with an explicit
 disk and byte count. No scheduled service is installed.
+
+## Backblaze cache exclusion audit
+
+```sh
+mise run backblaze:audit
+mise run backblaze:audit -- --json > /tmp/backblaze-exclusions.json
+```
+
+This report-only task compares explicit directory and global extension
+exclusions plus the mandatory and editable XML rules against a conservative,
+deterministically ordered list of local development-cache paths. It checks
+Git ignore status and tracked descendants before recommending project
+directories, verifies Rust targets by Cargo manifest, and never scans
+network or cloud volumes. It reports `pyc`, `pyo` and `o` coverage.
+It does not read backup file inventories or mutate Backblaze settings.
+
+The JSON output contains only proposed additions in the supported
+`bzcli configure --json` format. Review the paths and use the vendor's preview
+(`bzcli configure --print --json /tmp/backblaze-exclusions.json`) if desired;
+that preview can contain private configuration, so don't share it. Existing
+rules are not removed. Conditional exclusions which cannot be proven to
+cover a whole directory are not treated as blanket coverage. An exclusion
+may remove the affected files from future cloud recovery according to the
+backup retention policy; review before applying. Never exclude source,
+credentials, archives, or unique simulator/device data just to reduce
+metadata. See [Backblaze's CLI documentation](https://www.backblaze.com/computer-backup/docs/how-to-use-the-bzcli).
